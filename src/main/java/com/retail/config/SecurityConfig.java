@@ -40,6 +40,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/google").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/select-store").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/refresh").permitAll()
                         .requestMatchers(HttpMethod.POST, "/internal/v1/ai-data/query").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/chat").hasAnyRole("OWNER", "RECEPTIONIST")
                         .requestMatchers(HttpMethod.GET, "/api/chat/models").hasAnyRole("OWNER", "RECEPTIONIST")

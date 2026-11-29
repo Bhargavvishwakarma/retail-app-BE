@@ -21,6 +21,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AiRetailDataServiceTest {
+    @org.junit.jupiter.api.AfterEach void clear(){com.retail.tenancy.TenantContext.clear();}
     @Test
     void recentSalesAppliesRequestedExclusiveDateRangeAndReturnsLocalTimestampText() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
@@ -33,7 +34,14 @@ class AiRetailDataServiceTest {
         user.setId(userId);
         user.setRole(UserRole.OWNER);
         when(users.findById(userId)).thenReturn(Optional.of(user));
-        AiRetailDataService service = new AiRetailDataService(jdbc, users, assertions);
+        UUID tid=UUID.randomUUID();
+        var platform=mock(com.retail.platform.PlatformAccessService.class);
+        user.setActive(true);
+        com.retail.tenancy.TenantContext.set(new com.retail.tenancy.TenantInfo(tid,1625,"s1625",userId,"OWNER",0,0));
+        when(platform.findUserById(userId)).thenReturn(new com.retail.platform.PlatformAccessService.PlatformUser(userId,"test@test.com",null,"Test","ACTIVE",null,0,"forest"));
+        when(platform.findTenantById(tid)).thenReturn(new com.retail.platform.PlatformAccessService.TenantRecord(tid,1625,"A","s1625","ACTIVE","UTC","USD"));
+        when(platform.findActiveMembership(userId,tid)).thenReturn(new com.retail.platform.PlatformAccessService.MembershipRecord(UUID.randomUUID(),userId,tid,"OWNER","ACTIVE",0));
+        AiRetailDataService service = new AiRetailDataService(jdbc, users, assertions,platform);
         LocalDate from = LocalDate.of(2026, 10, 29);
         LocalDate to = from.plusDays(1);
         AiDataQueryRequest request = new AiDataQueryRequest(AiDataQueryRequest.Operation.RECENT_SALES,

@@ -25,7 +25,7 @@ public class DashboardService {
     private final DashboardSummaryRepository dashboardSummaryRepository;
 
     @Transactional(readOnly = true)
-    @Cacheable(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.util.StoreTime).today()")
+    @Cacheable(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.tenancy.TenantCacheKeys).today()")
     public Map<String, Object> getSummary() {
         LocalDate today = com.retail.util.StoreTime.today();
         LocalDateTime start = today.atStartOfDay();
@@ -44,7 +44,7 @@ public class DashboardService {
     }
 
     @Transactional(readOnly = true)
-    @Cacheable(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.util.StoreTime).today()")
+    @Cacheable(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.tenancy.TenantCacheKeys).today()")
     public Map<String, Object> getOperationalSummary() {
         LocalDate today = com.retail.util.StoreTime.today();
         LocalDateTime start = today.atStartOfDay();

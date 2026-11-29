@@ -52,12 +52,12 @@ public class ProductService {
 
     public Product findById(UUID id) {
         return productRepository.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("Product not found"));
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Product not found"));
     }
 
     @Caching(evict = {
-            @CacheEvict(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.util.StoreTime).today()"),
-            @CacheEvict(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.util.StoreTime).today()"),
+            @CacheEvict(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.tenancy.TenantCacheKeys).today()"),
+            @CacheEvict(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.tenancy.TenantCacheKeys).today()"),
             @CacheEvict(cacheNames = CacheNames.DASHBOARD_ANALYTICS, allEntries = true)
     })
     public Product create(Product product) {
@@ -67,8 +67,8 @@ public class ProductService {
     }
 
     @Caching(evict = {
-            @CacheEvict(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.util.StoreTime).today()"),
-            @CacheEvict(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.util.StoreTime).today()"),
+            @CacheEvict(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.tenancy.TenantCacheKeys).today()"),
+            @CacheEvict(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.tenancy.TenantCacheKeys).today()"),
             @CacheEvict(cacheNames = CacheNames.DASHBOARD_ANALYTICS, allEntries = true)
     })
     @Transactional
@@ -106,8 +106,8 @@ public class ProductService {
     }
 
     @Caching(evict = {
-            @CacheEvict(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.util.StoreTime).today()"),
-            @CacheEvict(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.util.StoreTime).today()"),
+            @CacheEvict(cacheNames = CacheNames.DASHBOARD_SUMMARY, key = "T(com.retail.tenancy.TenantCacheKeys).today()"),
+            @CacheEvict(cacheNames = CacheNames.DASHBOARD_OPERATIONAL, key = "T(com.retail.tenancy.TenantCacheKeys).today()"),
             @CacheEvict(cacheNames = CacheNames.DASHBOARD_ANALYTICS, allEntries = true)
     })
     public void delete(UUID id) {

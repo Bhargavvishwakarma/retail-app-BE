@@ -1,4 +1,5 @@
 package com.retail.service;
+import java.util.UUID;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -59,7 +60,8 @@ public class ChatService {
     public ChatResponse chat(ChatRequest request) {
         var user = authenticatedUser();
         var internal = new InternalChatRequest(request.question(), request.modelId(), request.conversationId(),
-                new InternalChatRequest.User(user.getId(), user.getRole(), actorAssertions.mint(user)));
+                new InternalChatRequest.User(tenantActorId(user.getId()), user.getRole(),
+                        actorAssertions.mint(user, com.retail.tenancy.TenantContext.get())));
         try {
             byte[] body = objectMapper.writeValueAsBytes(internal);
             long startedAt = System.nanoTime();
@@ -139,7 +141,9 @@ public class ChatService {
         var user = authenticatedUser();
         try {
             var payload = new java.util.LinkedHashMap<String, Object>();
-            payload.put("userId", user.getId().toString());
+            payload.put("userId", tenantActorId(user.getId()).toString());
+            payload.put("tenantId", com.retail.tenancy.TenantContext.require().tenantId().toString());
+            payload.put("actorToken", actorAssertions.mint(user, com.retail.tenancy.TenantContext.require()));
             if (conversationId != null) payload.put("conversationId", conversationId);
             if ("list".equals(operation)) {
                 payload.put("page", page);
@@ -163,7 +167,14 @@ public class ChatService {
         }
     }
 
+    static UUID tenantActorId(UUID userId) {
+        // Preserve pre-multitenancy history for the explicitly migrated first store.
+        if (com.retail.tenancy.TenantContext.require().storeId() == 1625) return userId;
+        return UUID.nameUUIDFromBytes((com.retail.tenancy.TenantContext.require().tenantId() + ":" + userId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     private com.retail.model.AppUser authenticatedUser() {
+        com.retail.tenancy.TenantContext.require();
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication == null || authentication.getName() == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);

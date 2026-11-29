@@ -27,7 +27,7 @@ public class DashboardAnalyticsService {
     private final DashboardSummaryRepository dashboardRepository;
 
     @Cacheable(cacheNames = CacheNames.DASHBOARD_ANALYTICS,
-            key = "#p0.toString() + ':' + #p1.toString()",
+            key = "T(com.retail.tenancy.TenantCacheKeys).range(#p0,#p1)",
             condition = "#p0 != null and #p1 != null", sync = true)
     @Transactional(readOnly = true)
     public DashboardAnalyticsResponse getAnalytics(LocalDate from, LocalDate to) {

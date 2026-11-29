@@ -56,7 +56,7 @@ class AuthServiceGoogleLoginTest {
         when(users.findByGoogleSub("google-sub-1")).thenReturn(Optional.of(owner));
         when(users.saveAndFlush(owner)).thenReturn(owner);
 
-        AuthResponse response = authService.googleLogin("google-id-token");
+        AuthResponse response = (AuthResponse) authService.googleLogin("google-id-token");
 
         assertEquals("application-jwt", response.token());
         assertEquals(UserRole.OWNER, response.user().role());
@@ -72,7 +72,7 @@ class AuthServiceGoogleLoginTest {
         when(users.findByEmailIgnoreCase(owner.getEmail())).thenReturn(Optional.of(owner));
         when(users.saveAndFlush(owner)).thenReturn(owner);
 
-        AuthResponse response = authService.googleLogin("google-id-token");
+        AuthResponse response = (AuthResponse) authService.googleLogin("google-id-token");
 
         assertEquals(UserRole.RECEPTIONIST, response.user().role());
         assertEquals("google-sub-2", owner.getGoogleSub());

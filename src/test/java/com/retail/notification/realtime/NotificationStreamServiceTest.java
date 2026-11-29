@@ -10,11 +10,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class NotificationStreamServiceTest {
+    @org.junit.jupiter.api.AfterEach void clearTenant() { com.retail.tenancy.TenantContext.clear(); }
 
     @Test
     void tracksMultipleTabsAndCleansThemUpAtShutdown() {
         NotificationStreamService streams = new NotificationStreamService(new ObjectMapper(), 60_000);
         UUID recipientUserId = UUID.randomUUID();
+        com.retail.tenancy.TenantContext.set(new com.retail.tenancy.TenantInfo(UUID.randomUUID(),1625,"s1625",recipientUserId,"OWNER",0,0));
 
         SseEmitter first = streams.connect(recipientUserId, null);
         SseEmitter second = streams.connect(recipientUserId, "prior-notification-id");
@@ -32,6 +34,7 @@ class NotificationStreamServiceTest {
     void publishesToAllOpenTabsWithoutTreatingTheRegistryAsPersistence() {
         NotificationStreamService streams = new NotificationStreamService(new ObjectMapper(), 60_000);
         UUID recipientUserId = UUID.randomUUID();
+        com.retail.tenancy.TenantContext.set(new com.retail.tenancy.TenantInfo(UUID.randomUUID(),1625,"s1625",recipientUserId,"OWNER",0,0));
         streams.connect(recipientUserId, null);
         streams.connect(recipientUserId, null);
 

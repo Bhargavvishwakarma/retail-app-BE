@@ -90,6 +90,7 @@ public class NotificationOutboxWorker {
         }
 
         NotificationOutbox outbox = maybeOutbox.get();
+        if (outbox.getTenantId() != null && !outbox.getTenantId().equals(com.retail.tenancy.TenantContext.require().tenantId())) throw new IllegalStateException("Outbox tenant mismatch");
         List<NotificationCommand> commands = commandsFor(outbox);
         List<NotificationDelivery> deliveries = notificationService.persist(commands);
 
@@ -117,6 +118,7 @@ public class NotificationOutboxWorker {
         }
 
         NotificationOutbox outbox = maybeOutbox.get();
+        if (outbox.getTenantId() != null && !outbox.getTenantId().equals(com.retail.tenancy.TenantContext.require().tenantId())) throw new IllegalStateException("Outbox tenant mismatch");
         Instant now = Instant.now();
         outbox.setProcessingStartedAt(null);
         outbox.setLastError(errorSummary(exception));

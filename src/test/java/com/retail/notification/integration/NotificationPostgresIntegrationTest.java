@@ -111,10 +111,17 @@ class NotificationPostgresIntegrationTest {
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private MockMvc mockMvc;
 
+    @Autowired @org.springframework.beans.factory.annotation.Qualifier("platformDataSource") private javax.sql.DataSource platformSource;
+    private com.retail.tenancy.TenantInfo tenant;
     private TransactionTemplate transactionTemplate;
 
     @BeforeEach
     void cleanDatabase() {
+        var platform = new JdbcTemplate(platformSource);
+        UUID tid=platform.queryForObject("SELECT id FROM platform.tenants WHERE store_id=1625",UUID.class);
+        platform.update("DELETE FROM platform.users");
+        tenant=new com.retail.tenancy.TenantInfo(tid,1625,"s1625",UUID.randomUUID(),"OWNER",0,0);
+        com.retail.tenancy.TenantContext.set(tenant);
         streamService.closeStreams();
         jdbcTemplate.execute("""
                 truncate table notifications, notification_preferences, notification_outbox,
@@ -125,28 +132,29 @@ class NotificationPostgresIntegrationTest {
 
     @AfterEach
     void closeStreams() {
+        com.retail.tenancy.TenantContext.clear();
         streamService.closeStreams();
     }
 
     @Test
     void migrationV8CreatesExpectedPostgresTablesColumnsConstraintsAndIndexes() {
-        assertEquals(1, count("select count(*) from flyway_schema_history where version = '8' and success"));
+        assertEquals(1, count("select count(*) from flyway_tenant_history where version = '8' and success"));
         for (String table : List.of("notifications", "notification_preferences", "notification_outbox")) {
             assertEquals(1, count("select count(*) from information_schema.tables "
-                    + "where table_schema = 'public' and table_name = ?", table));
+                    + "where table_schema = 's1625' and table_name = ?", table));
         }
         assertEquals("jsonb", jdbcTemplate.queryForObject("""
                 select data_type from information_schema.columns
-                where table_schema = 'public' and table_name = 'notifications' and column_name = 'metadata'
+                where table_schema = 's1625' and table_name = 'notifications' and column_name = 'metadata'
                 """, String.class));
         assertEquals("jsonb", jdbcTemplate.queryForObject("""
                 select data_type from information_schema.columns
-                where table_schema = 'public' and table_name = 'notification_outbox' and column_name = 'payload'
+                where table_schema = 's1625' and table_name = 'notification_outbox' and column_name = 'payload'
                 """, String.class));
         assertEquals(1, count("select count(*) from pg_constraint where conname = 'uq_notification_preferences_user_type'"));
         String deduplicationIndex = jdbcTemplate.queryForObject("""
                 select indexdef from pg_indexes
-                where schemaname = 'public' and indexname = 'uq_notifications_recipient_deduplication_key'
+                where schemaname = 's1625' and indexname = 'uq_notifications_recipient_deduplication_key'
                 """, String.class);
         assertNotNull(deduplicationIndex);
         assertTrue(deduplicationIndex.toLowerCase().contains("create unique index"));
@@ -156,7 +164,7 @@ class NotificationPostgresIntegrationTest {
         for (String index : List.of("uq_notifications_recipient_deduplication_key",
                 "ix_notifications_recipient_history", "ix_notifications_recipient_unread",
                 "ix_notification_outbox_ready", "ix_notification_outbox_stale_processing")) {
-            assertEquals(1, count("select count(*) from pg_indexes where schemaname = 'public' and indexname = ?", index));
+            assertEquals(1, count("select count(*) from pg_indexes where schemaname = 's1625' and indexname = ?", index));
         }
     }
 
@@ -347,7 +355,7 @@ class NotificationPostgresIntegrationTest {
         CountDownLatch releaseFirstTransaction = new CountDownLatch(1);
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
-            Future<List<UUID>> firstClaim = executor.submit(() -> transactionTemplate.execute(status -> {
+            Future<List<UUID>> firstClaim = executor.submit(() -> { com.retail.tenancy.TenantContext.set(tenant); try { return transactionTemplate.execute(status -> {
                 List<NotificationOutbox> locked = outboxRepository.lockReadyBatch(10);
                 firstClaimedLock.countDown();
                 try {
@@ -357,7 +365,7 @@ class NotificationPostgresIntegrationTest {
                     throw new AssertionError("Interrupted while holding PostgreSQL row lock", exception);
                 }
                 return locked.stream().map(NotificationOutbox::getId).toList();
-            }));
+            }); } finally { com.retail.tenancy.TenantContext.clear(); } });
             assertTrue(firstClaimedLock.await(AWAIT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
             List<UUID> secondClaim = transactionTemplate.execute(status -> outboxRepository.lockReadyBatch(10).stream()
                     .map(NotificationOutbox::getId).toList());
@@ -387,26 +395,26 @@ class NotificationPostgresIntegrationTest {
         NotificationDelivery receptionistNotification = persist(receptionist, "desk-1", "Desk only");
         NotificationDelivery independentNotification = persist(independent, "other-1", "Other only");
 
-        mockMvc.perform(get("/api/notifications").header("Authorization", bearer(owner)).param("page", "0").param("size", "2"))
+        perform(get("/api/notifications").header("Authorization", bearer(owner)).param("page", "0").param("size", "2"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(3))
                 .andExpect(jsonPath("$.content.length()").value(2));
-        mockMvc.perform(get("/api/notifications").header("Authorization", bearer(owner)).param("page", "1").param("size", "2"))
+        perform(get("/api/notifications").header("Authorization", bearer(owner)).param("page", "1").param("size", "2"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()").value(1));
-        mockMvc.perform(get("/api/notifications/unread-count").header("Authorization", bearer(owner)))
+        perform(get("/api/notifications/unread-count").header("Authorization", bearer(owner)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(3));
-        mockMvc.perform(patch("/api/notifications/{id}/read", first.id()).header("Authorization", bearer(owner)))
+        perform(patch("/api/notifications/{id}/read", first.id()).header("Authorization", bearer(owner)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.isRead").value(true));
-        mockMvc.perform(patch("/api/notifications/read-all").header("Authorization", bearer(owner)))
+        perform(patch("/api/notifications/read-all").header("Authorization", bearer(owner)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(2));
-        mockMvc.perform(delete("/api/notifications/{id}", first.id()).header("Authorization", bearer(owner)))
+        perform(delete("/api/notifications/{id}", first.id()).header("Authorization", bearer(owner)))
                 .andExpect(status().isNoContent());
-        mockMvc.perform(get("/api/notifications").header("Authorization", bearer(owner)))
+        perform(get("/api/notifications").header("Authorization", bearer(owner)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2));
-        mockMvc.perform(patch("/api/notifications/{id}/read", receptionistNotification.id()).header("Authorization", bearer(owner)))
+        perform(patch("/api/notifications/{id}/read", receptionistNotification.id()).header("Authorization", bearer(owner)))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(delete("/api/notifications/{id}", independentNotification.id()).header("Authorization", bearer(owner)))
+        perform(delete("/api/notifications/{id}", independentNotification.id()).header("Authorization", bearer(owner)))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(get("/api/notifications")).andExpect(status().isUnauthorized());
+        perform(get("/api/notifications")).andExpect(status().isUnauthorized());
         assertFalse(notificationRepository.findById(independentNotification.id()).orElseThrow().isRead());
     }
 
@@ -414,12 +422,12 @@ class NotificationPostgresIntegrationTest {
     void authenticatedSseEndpointTracksUsersTabsAndReconnectContext() throws Exception {
         AppUser owner = user(UserRole.OWNER, "owner@example.com");
         AppUser other = user(UserRole.OWNER, "other@example.com");
-        MvcResult ownerStream = mockMvc.perform(get("/api/notifications/stream")
+        MvcResult ownerStream = perform(get("/api/notifications/stream")
                         .header("Authorization", bearer(owner)).header("Last-Event-ID", "prior-notification"))
                 .andExpect(status().isOk()).andReturn();
-        MvcResult secondOwnerStream = mockMvc.perform(get("/api/notifications/stream").header("Authorization", bearer(owner)))
+        MvcResult secondOwnerStream = perform(get("/api/notifications/stream").header("Authorization", bearer(owner)))
                 .andExpect(status().isOk()).andReturn();
-        MvcResult otherStream = mockMvc.perform(get("/api/notifications/stream").header("Authorization", bearer(other)))
+        MvcResult otherStream = perform(get("/api/notifications/stream").header("Authorization", bearer(other)))
                 .andExpect(status().isOk()).andReturn();
 
         assertEquals(2, streamService.activeConnectionCount(owner.getId()));
@@ -450,12 +458,17 @@ class NotificationPostgresIntegrationTest {
         ownerStream.getRequest().getAsyncContext().complete();
         secondOwnerStream.getRequest().getAsyncContext().complete();
         otherStream.getRequest().getAsyncContext().complete();
-        await().atMost(AWAIT_TIMEOUT).until(() -> streamService.activeConnectionCount(owner.getId()) == 0);
-        await().atMost(AWAIT_TIMEOUT).until(() -> streamService.activeConnectionCount(other.getId()) == 0);
+        await().pollInSameThread().atMost(AWAIT_TIMEOUT).until(() -> streamService.activeConnectionCount(owner.getId()) == 0);
+        await().pollInSameThread().atMost(AWAIT_TIMEOUT).until(() -> streamService.activeConnectionCount(other.getId()) == 0);
     }
 
     private AppUser user(UserRole role, String email) {
-        return appUserRepository.saveAndFlush(unsavedUser(role, email));
+        com.retail.tenancy.TenantContext.set(tenant);
+        AppUser user=appUserRepository.saveAndFlush(unsavedUser(role,email));
+        var platform=new JdbcTemplate(platformSource);
+        platform.update("INSERT INTO platform.users(id,name,email) VALUES (?,?,?)",user.getId(),user.getName(),email);
+        platform.update("INSERT INTO platform.tenant_memberships(user_id,tenant_id,role) VALUES (?,?,?)",user.getId(),tenant.tenantId(),role.name());
+        return user;
     }
 
     private AppUser unsavedUser(UserRole role, String email) {
@@ -541,8 +554,13 @@ class NotificationPostgresIntegrationTest {
         return notificationService.persist(List.of(notificationCommand(recipient, UUID.randomUUID(), key, title))).get(0);
     }
 
+    private org.springframework.test.web.servlet.ResultActions perform(org.springframework.test.web.servlet.RequestBuilder request) throws Exception {
+        try { return mockMvc.perform(request); } finally { com.retail.tenancy.TenantContext.set(tenant); }
+    }
+
     private String bearer(AppUser user) {
-        return "Bearer " + jwtService.createToken(user);
+        com.retail.tenancy.TenantContext.set(tenant);
+        return "Bearer " + jwtService.createTenantToken(user.getId(), new com.retail.tenancy.TenantInfo(tenant.tenantId(),1625,"s1625",user.getId(),user.getRole().name(),0,0));
     }
 
     private int count(String sql, Object... args) {

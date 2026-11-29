@@ -30,6 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @WebMvcTest(AuthController.class)
 @Import(SecurityConfig.class)
 class AuthAuthorizationTest {
+    @MockBean private com.retail.platform.PlatformAccessService platform;
     @Autowired
     private MockMvc mvc;
 
@@ -62,7 +63,15 @@ class AuthAuthorizationTest {
         when(claims.getSubject()).thenReturn(ownerId.toString());
         when(claims.get("ver", Integer.class)).thenReturn(0);
         when(jwtService.parse("valid-owner-token")).thenReturn(claims);
-        when(userRepository.findById(ownerId)).thenReturn(Optional.of(owner));
+        UUID tenantId = UUID.randomUUID();
+        when(claims.get("ver", Number.class)).thenReturn(0);
+        when(claims.get("mver", Number.class)).thenReturn(0);
+        when(claims.get("tenant_id", String.class)).thenReturn(tenantId.toString());
+        when(claims.get("store_id", Number.class)).thenReturn(1625L);
+        when(claims.get("role", String.class)).thenReturn("OWNER");
+        when(platform.findUserById(ownerId)).thenReturn(new com.retail.platform.PlatformAccessService.PlatformUser(ownerId,owner.getEmail(),null,owner.getName(),"ACTIVE",null,0,"forest"));
+        when(platform.findTenantById(tenantId)).thenReturn(new com.retail.platform.PlatformAccessService.TenantRecord(tenantId,1625,"A","s1625","ACTIVE","UTC","USD"));
+        when(platform.findActiveMembership(ownerId,tenantId)).thenReturn(new com.retail.platform.PlatformAccessService.MembershipRecord(UUID.randomUUID(),ownerId,tenantId,"OWNER","ACTIVE",0));
         when(authService.currentUser("owner@example.com")).thenReturn(new AuthResponse.UserInfo(
                 ownerId, "Shop Owner", "owner@example.com", UserRole.OWNER,
                 "forest", null, true));
@@ -70,7 +79,7 @@ class AuthAuthorizationTest {
         mvc.perform(get("/api/auth/me").header("Authorization", "Bearer valid-owner-token"))
                 .andExpect(status().isOk());
 
-        verify(userRepository).findById(ownerId);
+        verify(platform).findUserById(ownerId);
         verify(authService).currentUser("owner@example.com");
     }
 

@@ -1,23 +1,61 @@
 package com.retail.notification.outbox;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import com.retail.platform.PlatformAccessService;
+import com.retail.tenancy.TenantContext;
+import com.retail.tenancy.TenantInfo;
+import com.retail.tenancy.TenantMigrationReadiness;
 
 import java.util.List;
 import java.util.UUID;
 
 /** Polls committed outbox rows asynchronously from product and sale request threads. */
 @Component
-@RequiredArgsConstructor
 @Slf4j
 public class NotificationOutboxProcessor {
 
     private final NotificationOutboxWorker worker;
+    private final PlatformAccessService platformAccess;
+    private final TenantMigrationReadiness migrationReadiness;
+
+    public NotificationOutboxProcessor(NotificationOutboxWorker worker) {
+        this(worker, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NotificationOutboxProcessor(NotificationOutboxWorker worker,
+                                       PlatformAccessService platformAccess,
+                                       TenantMigrationReadiness migrationReadiness) {
+        this.worker = worker;
+        this.platformAccess = platformAccess;
+        this.migrationReadiness = migrationReadiness;
+    }
 
     @Scheduled(fixedDelayString = "${app.notifications.outbox.poll-interval-ms:1000}")
     public void processPendingEvents() {
+        if (migrationReadiness != null && !migrationReadiness.isReady()) {
+            return;
+        }
+        if (platformAccess == null) {
+            processInCurrentContext();
+            return;
+        }
+        UUID backgroundUserId = UUID.fromString("00000000-0000-0000-0000-000000000000");
+        for (PlatformAccessService.TenantRecord tenant : platformAccess.findActiveTenants()) {
+            TenantContext.set(new TenantInfo(
+                    tenant.id(), tenant.storeId(), tenant.schemaName(), backgroundUserId,
+                    "OWNER", 0, 0));
+            try {
+                processInCurrentContext();
+            } finally {
+                TenantContext.clear();
+            }
+        }
+    }
+
+    private void processInCurrentContext() {
         final List<UUID> eventIds;
         try {
             eventIds = worker.claimReadyEvents();

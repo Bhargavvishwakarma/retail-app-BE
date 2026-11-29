@@ -8,6 +8,9 @@ import com.retail.dto.PageResponse;
 import com.retail.dto.UpdateWorkspacePreferencesRequest;
 import com.retail.dto.UpdateUserRoleRequest;
 import com.retail.dto.UpdateUserStatusRequest;
+import com.retail.dto.StoreSelectionRequest;
+import com.retail.dto.StoreMembershipResponse;
+import com.retail.dto.RefreshRequest;
 import com.retail.service.AuthService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +20,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -25,17 +29,27 @@ public class AuthController {
     private final AuthService authService;
 
     @PostMapping("/login")
-    public AuthResponse login(@Valid @RequestBody LoginRequest request) {
+    public Object login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request.getEmail(), request.getPassword());
     }
 
+    @PostMapping("/select-store")
+    public AuthResponse selectStore(@Valid @RequestBody StoreSelectionRequest request) {
+        return authService.selectStore(request);
+    }
+
     @PostMapping("/google")
-    public AuthResponse googleLogin(@Valid @RequestBody GoogleLoginRequest request) {
+    public Object googleLogin(@Valid @RequestBody GoogleLoginRequest request) {
         return authService.googleLogin(request.idToken());
     }
 
     @PostMapping("/refresh")
-    public AuthResponse refresh(Authentication authentication) {
+    public AuthResponse refresh(Authentication authentication,
+                                @RequestBody(required = false) @Valid RefreshRequest request) {
+        if (request != null) {
+            return authService.refreshSession(request);
+        }
+        if (authentication == null) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication is required");
         return authService.refresh(authentication.getName());
     }
 
@@ -48,6 +62,11 @@ public class AuthController {
     public ResponseEntity<Void> logout(Authentication authentication) {
         authService.logout(authentication.getName());
         return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/stores")
+    public List<StoreMembershipResponse> stores(Authentication authentication) {
+        return authService.stores(authentication.getName());
     }
 
     @PutMapping("/me/preferences")

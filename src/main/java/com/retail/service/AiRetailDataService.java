@@ -3,7 +3,6 @@ package com.retail.service;
 import com.retail.dto.AiDataQueryRequest;
 import com.retail.model.UserRole;
 import com.retail.repository.AppUserRepository;
-import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -15,9 +14,11 @@ import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import com.retail.platform.PlatformAccessService;
+import com.retail.tenancy.TenantContext;
+import com.retail.tenancy.TenantInfo;
 
 @Service
-@RequiredArgsConstructor
 public class AiRetailDataService {
     private static final int CUSTOMER_DIRECTORY_PAGE_SIZE = 20;
     private static final Map<String, String> CUSTOMER_FIELD_COLUMNS = Map.of(
@@ -25,6 +26,22 @@ public class AiRetailDataService {
     private final JdbcTemplate jdbc;
     private final AppUserRepository users;
     private final ActorAssertionService actorAssertions;
+    private final PlatformAccessService platformAccess;
+
+    public AiRetailDataService(JdbcTemplate jdbc, AppUserRepository users,
+                               ActorAssertionService actorAssertions) {
+        this(jdbc, users, actorAssertions, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AiRetailDataService(JdbcTemplate jdbc, AppUserRepository users,
+                               ActorAssertionService actorAssertions,
+                               PlatformAccessService platformAccess) {
+        this.jdbc = jdbc;
+        this.users = users;
+        this.actorAssertions = actorAssertions;
+        this.platformAccess = platformAccess;
+    }
 
     public List<Map<String, Object>> query(AiDataQueryRequest request, String actorToken) {
         if (request.operation() == null) throw new IllegalArgumentException("operation is required");
@@ -33,9 +50,32 @@ public class AiRetailDataService {
         catch (RuntimeException exception) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid actor assertion");
         }
+        var previousContext = TenantContext.get();
+        if (platformAccess != null && actor.tenantId() == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Tenant actor required");
+        if (actor.tenantId() != null) {
+            if (platformAccess == null) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Tenant validation unavailable");
+            }
+            var masterUser = platformAccess.findUserById(actor.userId());
+            var tenant = platformAccess.findTenantById(actor.tenantId());
+            var membership = platformAccess.findActiveMembership(actor.userId(), actor.tenantId());
+            if (masterUser == null || !"ACTIVE".equals(masterUser.status()) || masterUser.tokenVersion() != actor.tokenVersion()
+                    || (previousContext != null && !previousContext.tenantId().equals(actor.tenantId()))
+                    || tenant == null || !"ACTIVE".equals(tenant.status())
+                    || actor.storeId() == null || actor.storeId() != tenant.storeId()
+                    || membership == null || !"ACTIVE".equals(membership.status())
+                    || membership.membershipVersion() != actor.membershipVersion()
+                    || !membership.role().equals(actor.role().name())) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Tenant actor assertion is invalid");
+            }
+            TenantContext.set(new TenantInfo(
+                    tenant.id(), tenant.storeId(), tenant.schemaName(), actor.userId(),
+                    membership.role(), masterUser.tokenVersion(), membership.membershipVersion()));
+        }
+        try {
         var currentUser = users.findById(actor.userId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Actor no longer exists"));
-        if (currentUser.getRole() != actor.role()) {
+        if (!currentUser.isActive() || currentUser.getRole() != actor.role()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Actor permissions have changed");
         }
         jdbc.setQueryTimeout(5);
@@ -105,6 +145,9 @@ public class AiRetailDataService {
                     Math.min(limit(request.limit(), CUSTOMER_DIRECTORY_PAGE_SIZE), CUSTOMER_DIRECTORY_PAGE_SIZE),
                     request.offset() == null ? 0 : request.offset());
         };
+        } finally {
+            TenantContext.set(previousContext);
+        }
     }
 
     private List<Map<String, Object>> customerDirectory(List<String> requestedFields, int limit, int offset) {

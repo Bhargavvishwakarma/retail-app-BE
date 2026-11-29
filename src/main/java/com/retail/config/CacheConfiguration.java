@@ -61,10 +61,10 @@ public class CacheConfiguration {
         if (maximumSize < 1) {
             throw new IllegalArgumentException("Cache maximum size must be positive for " + name);
         }
-        return new CaffeineCache(name, Caffeine.newBuilder()
+        return new TenantCaffeineCache(name, Caffeine.newBuilder()
                 .expireAfterWrite(ttl)
                 .maximumSize(maximumSize)
                 .recordStats()
-                .build(), false);
+                .build());
     }
 }

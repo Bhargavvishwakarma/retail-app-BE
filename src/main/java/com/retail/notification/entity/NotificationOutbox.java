@@ -31,6 +31,9 @@ public class NotificationOutbox {
     @Column(nullable = false, updatable = false)
     private UUID id;
 
+    @Column(name = "tenant_id", insertable = false, updatable = false)
+    private UUID tenantId;
+
     @Column(name = "event_type", nullable = false, length = 100, updatable = false)
     private String eventType;
 

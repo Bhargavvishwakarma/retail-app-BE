@@ -59,6 +59,11 @@ public class GlobalExceptionHandler {
                 "The service is temporarily unavailable. Please retry shortly", request);
     }
 
+    @ExceptionHandler(org.springframework.dao.OptimisticLockingFailureException.class)
+    public ResponseEntity<ProblemDetail> handleConcurrentUpdate(RuntimeException ex, HttpServletRequest request) {
+        return response(HttpStatus.CONFLICT, "CONCURRENT_UPDATE", "Inventory changed during this request. Reload and retry", request);
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ProblemDetail> handleDataIntegrity(DataIntegrityViolationException ex,
                                                              HttpServletRequest request) {

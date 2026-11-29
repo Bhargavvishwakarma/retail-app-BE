@@ -10,6 +10,8 @@ There is no public signup endpoint, so a client cannot grant itself owner access
 
 Set `JWT_SECRET` in local development and deployments to a base64-encoded random value containing at least 32 bytes. Example generation: `openssl rand -base64 32`. Access tokens expire after 5 minutes by default; set `JWT_EXPIRATION_SECONDS` to change this.
 
+Set `DB_URL`, `DB_USER`, and `DB_PASSWORD` in the runtime environment. Database credentials must not be committed to `application.properties`.
+
 Example local environment values (use your own secrets):
 
 ```text
@@ -48,6 +50,26 @@ Success (`200`):
   }
 }
 ```
+
+When the authenticated master user has multiple active store memberships, login instead
+returns `requiresStoreSelection: true` and a `stores` array. Select a store by posting
+the user's credentials and tenant ID:
+
+```http
+POST /api/auth/select-store
+```
+
+```json
+{
+  "email": "owner@example.com",
+  "password": "your-password",
+  "tenantId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+}
+```
+
+The tenant-scoped access token contains `tenant_id`, `store_id`, `role`, `ver`, and
+`mver`. Store selection is validated against the central membership registry; never
+send a database schema name or override tenant context from a request.
 
 Send the token on every protected request:
 

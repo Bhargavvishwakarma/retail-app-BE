@@ -16,6 +16,7 @@ import com.retail.service.CustomerService;
 import com.retail.service.ProductService;
 import com.retail.service.SaleService;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.caffeine.CaffeineCache;
@@ -37,6 +38,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import com.retail.tenancy.TenantContext;
+import com.retail.tenancy.TenantInfo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -91,6 +94,11 @@ class DashboardCacheBehaviorTest {
 
     @BeforeEach
     void resetCachesAndRepositories() {
+        TenantContext.set(new TenantInfo(
+                UUID.fromString("11111111-1111-1111-1111-111111111111"),
+                1625L, "s1625",
+                UUID.fromString("22222222-2222-2222-2222-222222222222"),
+                "OWNER", 0, 0));
         cacheManager.getCache(CacheNames.DASHBOARD_SUMMARY).clear();
         cacheManager.getCache(CacheNames.DASHBOARD_OPERATIONAL).clear();
         reset(dashboardSummaryRepository, saleRepository, productRepository, customerRepository);
@@ -105,6 +113,11 @@ class DashboardCacheBehaviorTest {
         when(dashboardSummaryRepository.loadMetrics(any(LocalDateTime.class), any(LocalDateTime.class), anyInt()))
                 .thenReturn(metrics);
         when(saleRepository.findRecentSummaries(any(Pageable.class))).thenReturn(List.of());
+    }
+
+    @AfterEach
+    void clearTenantContext() {
+        TenantContext.clear();
     }
 
     @Test
@@ -122,8 +135,10 @@ class DashboardCacheBehaviorTest {
         assertThrows(UnsupportedOperationException.class, () -> summary.put("unexpected", 1));
         assertThrows(UnsupportedOperationException.class,
                 () -> ((List<?>) summary.get("recentSales")).add(null));
-        assertNotNull(cacheManager.getCache(CacheNames.DASHBOARD_SUMMARY).get(LocalDate.now()));
-        assertNull(cacheManager.getCache(CacheNames.DASHBOARD_SUMMARY).get(LocalDate.now().minusDays(1)));
+        assertNotNull(cacheManager.getCache(CacheNames.DASHBOARD_SUMMARY)
+                .get(com.retail.tenancy.TenantCacheKeys.today()));
+        assertNull(cacheManager.getCache(CacheNames.DASHBOARD_SUMMARY)
+                .get(com.retail.tenancy.TenantCacheKeys.today() + "-other"));
     }
 
     @Test

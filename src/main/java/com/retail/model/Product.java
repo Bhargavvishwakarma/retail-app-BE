@@ -24,6 +24,10 @@ public class Product {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    @Version
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Long version;
+
     @NotBlank
     private String name;
 
