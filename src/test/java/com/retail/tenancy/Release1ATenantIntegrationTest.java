@@ -14,6 +14,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.test.context.*;
 import org.springframework.test.web.servlet.*;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.cache.CacheManager;
@@ -30,6 +31,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties={"app.bootstrap-owner.email=", "app.jwt.secret=dGVzdC1qd3Qtc2lnbmluZy1rZXktZm9yLWludGVncmF0aW9uLXRlc3RzLTAxMjM0NTY=", "app.notifications.outbox.poll-interval-ms=600000", "app.notifications.sse-heartbeat-ms=600000"})
 @AutoConfigureMockMvc
 class Release1ATenantIntegrationTest {
+    private record ProductSnapshot(UUID id,String name,String sku,String description,String size,String color,
+                                   java.math.BigDecimal price,java.math.BigDecimal cost,
+                                   Integer stockQuantity,Boolean active) {}
+    private record CustomerSnapshot(UUID id,String name,String phone,String email,String address) {}
+
     @Container static PostgreSQLContainer<?> postgres=new PostgreSQLContainer<>("postgres:16-alpine");
     @DynamicPropertySource static void database(DynamicPropertyRegistry r) {
         r.add("spring.datasource.url",postgres::getJdbcUrl); r.add("spring.datasource.username",postgres::getUsername); r.add("spring.datasource.password",postgres::getPassword);
@@ -53,6 +59,7 @@ class Release1ATenantIntegrationTest {
     @Autowired ActorAssertionService assertions;
     @Autowired AiRetailDataService ai;
     @Autowired MockMvc mvc;
+    @Autowired com.fasterxml.jackson.databind.ObjectMapper objectMapper;
     @org.springframework.boot.test.mock.mockito.MockBean GoogleIdentityVerifier google;
     @Autowired com.retail.notification.outbox.NotificationOutboxProcessor processor;
     JdbcTemplate platform, tenant;
@@ -81,12 +88,96 @@ class Release1ATenantIntegrationTest {
             tenant.update("INSERT INTO customers(name) SELECT 'Customer '||n FROM generate_series(1,?) n",cc);
             tenant.update("INSERT INTO sales(sale_number,total_amount,sale_date,payment_method) SELECT ?||n,10,CURRENT_TIMESTAMP,'CASH' FROM generate_series(1,?) n",info.schemaName(),sc);
         }
+        platform.update("UPDATE platform.tenants SET provisioning_state='READY' WHERE store_id IN (1625,9703)");
         TenantContext.clear();
     }
     @AfterEach void cleanup(){streams.closeStreams();TenantContext.clear();}
     String token(TenantInfo t){return jwt.createTenantToken(uid,t);}
     ResultActions request(TenantInfo t,String path) throws Exception {
         return mvc.perform(get(path).header("Authorization","Bearer "+token(t)));
+    }
+    UUID createIndependentOwner(String email,String name,String password,TenantInfo store) {
+        UUID userId=UUID.randomUUID();
+        platform.update("INSERT INTO platform.users(id,email,name,password_hash) VALUES (?,?,?,?)",
+                userId,email,name,passwords.encode(password));
+        platform.update("INSERT INTO platform.tenant_memberships(user_id,tenant_id,role) VALUES (?,?,'OWNER')",
+                userId,store.tenantId());
+        TenantInfo identity=new TenantInfo(store.tenantId(),store.storeId(),store.schemaName(),userId,"OWNER",0,0);
+        TenantContext.set(identity);
+        try {
+            tenant.update("INSERT INTO app_users(id,email,name,role,created_at) VALUES (?,?,?,'OWNER',CURRENT_TIMESTAMP)",
+                    userId,email,name);
+        } finally {
+            TenantContext.clear();
+        }
+        return userId;
+    }
+    ResultActions request(String accessToken,String path) throws Exception {
+        return mvc.perform(get(path).header("Authorization","Bearer "+accessToken));
+    }
+    void assertProductUnchanged(String accessToken,ProductSnapshot expected) throws Exception {
+        var result=request(accessToken,"/api/products/"+expected.id()).andExpect(status().isOk()).andReturn();
+        Product actual=objectMapper.readValue(result.getResponse().getContentAsByteArray(),Product.class);
+        assertEquals(expected.id(),actual.getId());
+        assertEquals(expected.name(),actual.getName());
+        assertEquals(expected.sku(),actual.getSku());
+        assertEquals(expected.description(),actual.getDescription());
+        assertEquals(expected.size(),actual.getSize());
+        assertEquals(expected.color(),actual.getColor());
+        assertEquals(expected.price(),actual.getPrice());
+        assertEquals(expected.cost(),actual.getCost());
+        assertEquals(expected.stockQuantity(),actual.getStockQuantity());
+        assertEquals(expected.active(),actual.getActive());
+    }
+    void assertCustomerUnchanged(String accessToken,CustomerSnapshot expected) throws Exception {
+        var result=request(accessToken,"/api/customers/"+expected.id()).andExpect(status().isOk()).andReturn();
+        Customer actual=objectMapper.readValue(result.getResponse().getContentAsByteArray(),Customer.class);
+        assertEquals(expected.id(),actual.getId());
+        assertEquals(expected.name(),actual.getName());
+        assertEquals(expected.phone(),actual.getPhone());
+        assertEquals(expected.email(),actual.getEmail());
+        assertEquals(expected.address(),actual.getAddress());
+    }
+    void assertCrossTenantReadMatchesMissing(String accessToken,String resourcePath,UUID foreignId,
+                                             int expectedStatus,String code,String detail) throws Exception {
+        var foreign=request(accessToken,resourcePath+"/"+foreignId)
+                .andExpect(status().is(expectedStatus))
+                .andExpect(jsonPath("$.code").value(code))
+                .andExpect(jsonPath("$.detail").value(detail)).andReturn();
+        var missing=request(accessToken,resourcePath+"/"+UUID.randomUUID())
+                .andExpect(status().is(expectedStatus))
+                .andExpect(jsonPath("$.code").value(code))
+                .andExpect(jsonPath("$.detail").value(detail)).andReturn();
+        assertEquals(foreign.getResponse().getStatus(),missing.getResponse().getStatus());
+    }
+    void assertCrossTenantMutationsPreserveOwnedData(String attackingToken,String owningToken,
+                                                      ProductSnapshot product,CustomerSnapshot customer) throws Exception {
+        assertProductUnchanged(owningToken,product);
+        mvc.perform(put("/api/products/"+product.id()).header("Authorization","Bearer "+attackingToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Cross tenant\",\"sku\":\"cross-tenant\",\"price\":1,\"stockQuantity\":1,\"active\":true}"))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.detail").value("Product not found"));
+        assertProductUnchanged(owningToken,product);
+
+        assertProductUnchanged(owningToken,product);
+        mvc.perform(delete("/api/products/"+product.id()).header("Authorization","Bearer "+attackingToken))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.detail").value("Product not found"));
+        assertProductUnchanged(owningToken,product);
+
+        assertCustomerUnchanged(owningToken,customer);
+        mvc.perform(put("/api/customers/"+customer.id()).header("Authorization","Bearer "+attackingToken)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"Cross tenant\"}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_ARGUMENT"))
+                .andExpect(jsonPath("$.detail").value("Customer not found"));
+        assertCustomerUnchanged(owningToken,customer);
+
+        assertCustomerUnchanged(owningToken,customer);
+        mvc.perform(delete("/api/customers/"+customer.id()).header("Authorization","Bearer "+attackingToken))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.detail").value("Customer not found"));
+        assertCustomerUnchanged(owningToken,customer);
     }
     void rejectedAfter(String sql,Object...args) throws Exception {
         String old=token(a); platform.update(sql,args);
@@ -179,6 +270,120 @@ class Release1ATenantIntegrationTest {
     @Test void singleStoreAutomaticSelection(){platform.update("DELETE FROM platform.tenant_memberships WHERE tenant_id=?",b.tenantId()); var response=(AuthResponse)auth.login("owner@test.com","test-password");assertEquals(a.tenantId().toString(),jwt.parse(response.token()).get("tenant_id"));}
     @Test void multipleStoreSelectionUsesRestrictedTicket(){var response=(MultipleStoreSelectionResponse)auth.login("owner@test.com","test-password");assertEquals(2,response.stores().size());assertThrows(RuntimeException.class,()->jwt.parse(response.selectionToken()));var selected=auth.selectStore(new StoreSelectionRequest(null,null,b.tenantId(),response.selectionToken()));assertEquals(b.tenantId().toString(),jwt.parse(selected.token()).get("tenant_id"));}
     @Test void invalidMembershipIsRejected(){platform.update("DELETE FROM platform.tenant_memberships WHERE tenant_id=?",b.tenantId());assertThrows(RuntimeException.class,()->auth.selectStore(new StoreSelectionRequest("owner@test.com","test-password",b.tenantId())));}
+    @Test void independentOwnersAuthenticateAndRemainIsolatedAcrossStores() throws Exception {
+        String passwordA="owner-a-password",passwordB="owner-b-password";
+        UUID ownerA=createIndependentOwner("owner-a@test.com","Owner A",passwordA,a);
+        UUID ownerB=createIndependentOwner("owner-b@test.com","Owner B",passwordB,b);
+        assertNotEquals(ownerA,ownerB);
+
+        assertEquals(1,platform.queryForObject("SELECT count(*) FROM platform.tenant_memberships WHERE user_id=? AND tenant_id=? AND role='OWNER' AND status='ACTIVE'",Integer.class,ownerA,a.tenantId()));
+        assertEquals(0,platform.queryForObject("SELECT count(*) FROM platform.tenant_memberships WHERE user_id=? AND tenant_id=?",Integer.class,ownerA,b.tenantId()));
+        assertEquals(1,platform.queryForObject("SELECT count(*) FROM platform.tenant_memberships WHERE user_id=? AND tenant_id=? AND role='OWNER' AND status='ACTIVE'",Integer.class,ownerB,b.tenantId()));
+        assertEquals(0,platform.queryForObject("SELECT count(*) FROM platform.tenant_memberships WHERE user_id=? AND tenant_id=?",Integer.class,ownerB,a.tenantId()));
+        TenantContext.set(a);
+        assertEquals("owner-a@test.com",tenant.queryForObject("SELECT email FROM app_users WHERE id=?",String.class,ownerA));
+        assertEquals(0,tenant.queryForObject("SELECT count(*) FROM app_users WHERE id=?",Integer.class,ownerB));
+        TenantContext.set(b);
+        assertEquals("owner-b@test.com",tenant.queryForObject("SELECT email FROM app_users WHERE id=?",String.class,ownerB));
+        assertEquals(0,tenant.queryForObject("SELECT count(*) FROM app_users WHERE id=?",Integer.class,ownerA));
+        TenantContext.clear();
+
+        AuthResponse loginA=(AuthResponse)auth.login("owner-a@test.com",passwordA);
+        AuthResponse loginB=(AuthResponse)auth.login("owner-b@test.com",passwordB);
+        var claimsA=jwt.parse(loginA.token());
+        var claimsB=jwt.parse(loginB.token());
+        assertEquals(ownerA.toString(),claimsA.getSubject());
+        assertEquals(a.tenantId().toString(),claimsA.get("tenant_id",String.class));
+        assertEquals(1625L,claimsA.get("store_id",Number.class).longValue());
+        assertEquals("OWNER",claimsA.get("role",String.class));
+        assertEquals(ownerB.toString(),claimsB.getSubject());
+        assertEquals(b.tenantId().toString(),claimsB.get("tenant_id",String.class));
+        assertEquals(9703L,claimsB.get("store_id",Number.class).longValue());
+        assertEquals("OWNER",claimsB.get("role",String.class));
+        assertNotNull(loginA.refreshToken());
+        assertNotNull(loginB.refreshToken());
+        int ownerARefreshSessions=platform.queryForObject("SELECT count(*) FROM platform.refresh_tokens WHERE user_id=?",
+                Integer.class,ownerA);
+        int ownerBRefreshSessions=platform.queryForObject("SELECT count(*) FROM platform.refresh_tokens WHERE user_id=?",
+                Integer.class,ownerB);
+        var ownerASelectionFailure=assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                ()->auth.selectStore(new StoreSelectionRequest("owner-a@test.com",passwordA,b.tenantId())));
+        assertEquals(403,ownerASelectionFailure.getStatusCode().value());
+        assertEquals(ownerARefreshSessions,platform.queryForObject(
+                "SELECT count(*) FROM platform.refresh_tokens WHERE user_id=?",Integer.class,ownerA));
+        assertEquals(ownerBRefreshSessions,platform.queryForObject(
+                "SELECT count(*) FROM platform.refresh_tokens WHERE user_id=?",Integer.class,ownerB));
+        var ownerBSelectionFailure=assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                ()->auth.selectStore(new StoreSelectionRequest("owner-b@test.com",passwordB,a.tenantId())));
+        assertEquals(403,ownerBSelectionFailure.getStatusCode().value());
+        assertEquals(ownerARefreshSessions,platform.queryForObject(
+                "SELECT count(*) FROM platform.refresh_tokens WHERE user_id=?",Integer.class,ownerA));
+        assertEquals(ownerBRefreshSessions,platform.queryForObject(
+                "SELECT count(*) FROM platform.refresh_tokens WHERE user_id=?",Integer.class,ownerB));
+        UUID noMembership=UUID.randomUUID();
+        platform.update("INSERT INTO platform.users(id,email,name,password_hash) VALUES (?,'no-store@test.com','No Store',?)",
+                noMembership,passwords.encode("no-store-password"));
+        var noMembershipFailure=assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                ()->auth.login("no-store@test.com","no-store-password"));
+        assertEquals(403,noMembershipFailure.getStatusCode().value());
+        assertEquals(0,platform.queryForObject(
+                "SELECT count(*) FROM platform.refresh_tokens WHERE user_id=?",Integer.class,noMembership));
+        assertThrows(AuthService.InvalidCredentialsException.class,()->auth.login("owner-a@test.com","wrong-password"));
+        assertThrows(AuthService.InvalidCredentialsException.class,()->auth.login("owner-a@test.com",passwordB));
+        assertThrows(AuthService.InvalidCredentialsException.class,()->auth.login("owner-b@test.com",passwordA));
+
+        TenantContext.set(a);
+        Product productEntityA=products.findAll().getFirst();
+        Customer customerEntityA=customers.findAll().getFirst();
+        ProductSnapshot productA=new ProductSnapshot(productEntityA.getId(),productEntityA.getName(),
+                productEntityA.getSku(),productEntityA.getDescription(),productEntityA.getSize(),
+                productEntityA.getColor(),productEntityA.getPrice(),productEntityA.getCost(),
+                productEntityA.getStockQuantity(),productEntityA.getActive());
+        CustomerSnapshot customerA=new CustomerSnapshot(customerEntityA.getId(),customerEntityA.getName(),
+                customerEntityA.getPhone(),customerEntityA.getEmail(),customerEntityA.getAddress());
+        UUID saleA=sales.findAll().getFirst().getId();
+        TenantContext.set(b);
+        Product productEntityB=products.findAll().getFirst();
+        Customer customerEntityB=customers.findAll().getFirst();
+        ProductSnapshot productB=new ProductSnapshot(productEntityB.getId(),productEntityB.getName(),
+                productEntityB.getSku(),productEntityB.getDescription(),productEntityB.getSize(),
+                productEntityB.getColor(),productEntityB.getPrice(),productEntityB.getCost(),
+                productEntityB.getStockQuantity(),productEntityB.getActive());
+        CustomerSnapshot customerB=new CustomerSnapshot(customerEntityB.getId(),customerEntityB.getName(),
+                customerEntityB.getPhone(),customerEntityB.getEmail(),customerEntityB.getAddress());
+        UUID saleB=sales.findAll().getFirst().getId();
+        TenantContext.clear();
+
+        request(loginA.token(),"/api/products?tenant_id="+b.tenantId()+"&store_id=9703&schema=s9703")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(100));
+        request(loginB.token(),"/api/products?tenant_id="+a.tenantId()+"&store_id=1625&schema=s1625")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(30));
+        request(loginA.token(),"/api/customers").andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(20));
+        request(loginB.token(),"/api/customers").andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(10));
+        request(loginA.token(),"/api/sales").andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(50));
+        request(loginB.token(),"/api/sales").andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(15));
+        assertCrossTenantReadMatchesMissing(loginA.token(),"/api/products",productB.id(),404,
+                "NOT_FOUND","Product not found");
+        assertCrossTenantReadMatchesMissing(loginB.token(),"/api/products",productA.id(),404,
+                "NOT_FOUND","Product not found");
+        assertCrossTenantReadMatchesMissing(loginA.token(),"/api/customers",customerB.id(),400,
+                "INVALID_ARGUMENT","Customer not found");
+        assertCrossTenantReadMatchesMissing(loginB.token(),"/api/customers",customerA.id(),400,
+                "INVALID_ARGUMENT","Customer not found");
+        assertCrossTenantReadMatchesMissing(loginA.token(),"/api/sales",saleB,400,
+                "INVALID_ARGUMENT","Sale not found");
+        assertCrossTenantReadMatchesMissing(loginB.token(),"/api/sales",saleA,400,
+                "INVALID_ARGUMENT","Sale not found");
+        assertCrossTenantMutationsPreserveOwnedData(loginA.token(),loginB.token(),productB,customerB);
+        assertCrossTenantMutationsPreserveOwnedData(loginB.token(),loginA.token(),productA,customerA);
+
+        String wrongMembershipToken=jwt.createTenantToken(ownerA,new TenantInfo(b.tenantId(),b.storeId(),b.schemaName(),ownerA,"OWNER",0,0));
+        request(wrongMembershipToken,"/api/products").andExpect(status().isUnauthorized());
+        assertNull(TenantContext.get());
+        String wrongStoreClaim=jwt.createTenantToken(ownerA,new TenantInfo(a.tenantId(),b.storeId(),b.schemaName(),ownerA,"OWNER",0,0));
+        request(wrongStoreClaim,"/api/products").andExpect(status().isUnauthorized());
+        assertNull(TenantContext.get());
+    }
     @Test void suspendedTenantRejectsOldToken() throws Exception{rejectedAfter("UPDATE platform.tenants SET status='SUSPENDED' WHERE id=?",a.tenantId());}
     @Test void revokedMembershipRejectsOldToken() throws Exception{rejectedAfter("UPDATE platform.tenant_memberships SET status='REVOKED' WHERE tenant_id=?",a.tenantId());}
     @Test void globalVersionInvalidatesOldToken() throws Exception{rejectedAfter("UPDATE platform.users SET token_version=1 WHERE id=?",uid);}
@@ -236,7 +441,7 @@ class Release1ATenantIntegrationTest {
         mvc.perform(patch("/api/notifications/"+id+"/read").header("Authorization","Bearer "+token(b))).andExpect(status().isNotFound());
     }
     @Test void actorAssertionsCarryAndValidateTenant(){TenantContext.set(a);var user=users.findById(uid).orElseThrow();String actor=assertions.mint(user,a);assertEquals(a.tenantId(),assertions.verify(actor).tenantId());assertThrows(IllegalArgumentException.class,()->assertions.mint(user,null));}
-    @Test void flywayHistoriesAreSeparateAndProvisioningIsRepeatable(){provisioning.migrate(a.tenantId());provisioning.migrate(b.tenantId());assertEquals(8,platform.queryForObject("SELECT count(*) FROM platform.flyway_platform_history WHERE version IS NOT NULL",Integer.class));for(var t:List.of(a,b)){TenantContext.set(t);assertEquals(10,tenant.queryForObject("SELECT count(*) FROM flyway_tenant_history WHERE version IS NOT NULL",Integer.class));assertEquals(t==a?100:30,products.count());}}
+    @Test void flywayHistoriesAreSeparateAndProvisioningIsRepeatable(){provisioning.migrate(a.tenantId());provisioning.migrate(b.tenantId());assertEquals(9,platform.queryForObject("SELECT count(*) FROM platform.flyway_platform_history WHERE version IS NOT NULL",Integer.class));for(var t:List.of(a,b)){TenantContext.set(t);assertEquals(10,tenant.queryForObject("SELECT count(*) FROM flyway_tenant_history WHERE version IS NOT NULL",Integer.class));assertEquals(t==a?100:30,products.count());}}
     @Test void refreshRotationAndLogoutRevokeSessions(){var response=auth.selectStore(new StoreSelectionRequest("owner@test.com","test-password",a.tenantId()));var next=auth.refreshSession(new RefreshRequest(response.refreshToken(),a.tenantId()));assertThrows(RuntimeException.class,()->auth.refreshSession(new RefreshRequest(response.refreshToken(),a.tenantId())));TenantContext.set(a);auth.logout("owner@test.com");assertThrows(RuntimeException.class,()->auth.refreshSession(new RefreshRequest(next.refreshToken(),a.tenantId())));}
 }
 

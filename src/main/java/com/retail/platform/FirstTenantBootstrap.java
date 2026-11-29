@@ -49,8 +49,8 @@ public class FirstTenantBootstrap implements ApplicationRunner {
             tenantId = UUID.randomUUID();
             platformJdbc.update(
                     "INSERT INTO platform.tenants " +
-                            "(id,store_id,store_name,schema_name,status,timezone,currency,created_at,updated_at) " +
-                            "VALUES (?,?,?,?, 'ACTIVE','UTC','USD',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) ON CONFLICT (store_id) DO NOTHING",
+                            "(id,store_id,store_name,schema_name,status,timezone,currency,provisioning_state,created_at,updated_at) " +
+                            "VALUES (?,?,?,?, 'ACTIVE','UTC','USD','READY',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) ON CONFLICT (store_id) DO NOTHING",
                     tenantId, 1625L, "Main Store", "s1625");
         }
 
@@ -68,8 +68,12 @@ public class FirstTenantBootstrap implements ApplicationRunner {
                     .load()
                     .migrate();
             copyPublicData();
+            platformJdbc.update("UPDATE platform.tenants SET provisioning_state='READY',updated_at=CURRENT_TIMESTAMP WHERE store_id=1625");
             var provisioning = new TenantProvisioningService(new PlatformAccessService(platformJdbc.getDataSource()), tenantDataSource);
-            for (UUID id : platformJdbc.query("SELECT id FROM platform.tenants WHERE store_id<>1625", (r,n)->r.getObject(1,UUID.class))) provisioning.migrate(id);
+            for (UUID id : platformJdbc.query(
+                    "SELECT id FROM platform.tenants "+
+                    "WHERE store_id<>1625 AND provisioning_state IN ('PENDING','MIGRATING')",
+                    (r,n)->r.getObject(1,UUID.class))) provisioning.migrate(id);
             migrationReadiness.markReady();
         } finally {
             TenantContext.clear();

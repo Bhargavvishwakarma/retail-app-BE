@@ -65,6 +65,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             platformAccess.findActiveMembership(userId, tenantId);
                     if (user == null || !"ACTIVE".equals(user.status())
                             || tenant == null || !"ACTIVE".equals(tenant.status())
+                            || !"READY".equals(tenant.provisioningState())
                             || membership == null || !"ACTIVE".equals(membership.status())
                             || tokenVersion == null || !tokenVersion.toString().equals(Integer.toString(user.tokenVersion()))
                             || membershipVersion == null || !membershipVersion.toString().equals(Integer.toString(membership.membershipVersion()))
@@ -75,9 +76,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     TenantContext.set(new TenantInfo(
                             tenant.id(), tenant.storeId(), tenant.schemaName(), user.id(),
                             membership.role(), user.tokenVersion(), membership.membershipVersion()));
+                    var authorities = new java.util.ArrayList<org.springframework.security.core.GrantedAuthority>();
+                    authorities.add(new SimpleGrantedAuthority("ROLE_" + membership.role()));
+                    if (user.platformAdmin()) authorities.add(new SimpleGrantedAuthority("PLATFORM_ADMIN"));
                     var authentication = new UsernamePasswordAuthenticationToken(
-                            user.email(), null,
-                            List.of(new SimpleGrantedAuthority("ROLE_" + membership.role())));
+                            user.email(), null, authorities);
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
             } catch (JwtException | IllegalArgumentException ignored) {

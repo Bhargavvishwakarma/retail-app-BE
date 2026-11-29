@@ -20,12 +20,17 @@ public class PlatformAccessService {
     }
 
     public record PlatformUser(UUID id, String email, String passwordHash, String name, String status,
-                               String googleSub, int tokenVersion, String workspaceTheme, java.time.LocalDateTime createdAt) {
-        public PlatformUser(UUID id,String email,String passwordHash,String name,String status,String googleSub,int tokenVersion,String workspaceTheme) { this(id,email,passwordHash,name,status,googleSub,tokenVersion,workspaceTheme,null); }
+                               String googleSub, int tokenVersion, String workspaceTheme, java.time.LocalDateTime createdAt,
+                               boolean platformAdmin) {
+        public PlatformUser(UUID id,String email,String passwordHash,String name,String status,String googleSub,int tokenVersion,String workspaceTheme) { this(id,email,passwordHash,name,status,googleSub,tokenVersion,workspaceTheme,null,false); }
+        public PlatformUser(UUID id,String email,String passwordHash,String name,String status,String googleSub,int tokenVersion,String workspaceTheme,java.time.LocalDateTime createdAt) { this(id,email,passwordHash,name,status,googleSub,tokenVersion,workspaceTheme,createdAt,false); }
     }
 
     public record TenantRecord(UUID id, long storeId, String storeName, String schemaName, String status,
-                               String timezone, String currency) {
+                               String timezone, String currency, String provisioningState) {
+        public TenantRecord(UUID id,long storeId,String storeName,String schemaName,String status,String timezone,String currency) {
+            this(id,storeId,storeName,schemaName,status,timezone,currency,"READY");
+        }
     }
 
     public record MembershipRecord(UUID id, UUID userId, UUID tenantId, String role, String status,
@@ -36,7 +41,7 @@ public class PlatformAccessService {
         String normalized = email == null ? null : email.trim().toLowerCase(Locale.ROOT);
         if (normalized == null) return null;
         List<PlatformUser> users = jdbcTemplate.query(
-                "SELECT id,email,password_hash,name,status,google_sub,token_version,workspace_theme,created_at " +
+                "SELECT id,email,password_hash,name,status,google_sub,token_version,workspace_theme,created_at,is_platform_admin " +
                         "FROM platform.users WHERE lower(email)=?",
                 (resultSet, rowNum) -> userFrom(resultSet),
                 normalized);
@@ -46,7 +51,7 @@ public class PlatformAccessService {
     public PlatformUser findUserByGoogleSub(String googleSub) {
         if (googleSub == null) return null;
         List<PlatformUser> users = jdbcTemplate.query(
-                "SELECT id,email,password_hash,name,status,google_sub,token_version,workspace_theme,created_at " +
+                "SELECT id,email,password_hash,name,status,google_sub,token_version,workspace_theme,created_at,is_platform_admin " +
                         "FROM platform.users WHERE google_sub=?",
                 (resultSet, rowNum) -> userFrom(resultSet),
                 googleSub);
@@ -55,7 +60,7 @@ public class PlatformAccessService {
 
     public PlatformUser findUserById(UUID userId) {
         List<PlatformUser> users = jdbcTemplate.query(
-                "SELECT id,email,password_hash,name,status,google_sub,token_version,workspace_theme,created_at " +
+                "SELECT id,email,password_hash,name,status,google_sub,token_version,workspace_theme,created_at,is_platform_admin " +
                         "FROM platform.users WHERE id=?",
                 (resultSet, rowNum) -> userFrom(resultSet),
                 userId);
@@ -64,9 +69,10 @@ public class PlatformAccessService {
 
     public List<TenantRecord> findActiveTenantsForUser(UUID userId) {
         return jdbcTemplate.query(
-                "SELECT t.id,t.store_id,t.store_name,t.schema_name,t.status,t.timezone,t.currency " +
+                "SELECT t.id,t.store_id,t.store_name,t.schema_name,t.status,t.timezone,t.currency,t.provisioning_state " +
                         "FROM platform.tenants t JOIN platform.tenant_memberships m ON m.tenant_id=t.id " +
-                        "WHERE m.user_id=? AND m.status='ACTIVE' AND t.status='ACTIVE'",
+                        "WHERE m.user_id=? AND m.status='ACTIVE' AND t.status='ACTIVE' "+
+                        "AND t.provisioning_state='READY'",
                 (resultSet, rowNum) -> new TenantRecord(
                         resultSet.getObject("id", UUID.class),
                         resultSet.getLong("store_id"),
@@ -74,14 +80,15 @@ public class PlatformAccessService {
                         resultSet.getString("schema_name"),
                         resultSet.getString("status"),
                         resultSet.getString("timezone"),
-                        resultSet.getString("currency")),
+                        resultSet.getString("currency"),
+                        resultSet.getString("provisioning_state")),
                 userId);
     }
 
     public List<TenantRecord> findActiveTenants() {
         return jdbcTemplate.query(
-                "SELECT id,store_id,store_name,schema_name,status,timezone,currency " +
-                        "FROM platform.tenants WHERE status='ACTIVE' ORDER BY store_id",
+                "SELECT id,store_id,store_name,schema_name,status,timezone,currency,provisioning_state " +
+                "FROM platform.tenants WHERE status='ACTIVE' AND provisioning_state='READY' ORDER BY store_id",
                 (resultSet, rowNum) -> new TenantRecord(
                         resultSet.getObject("id", UUID.class),
                         resultSet.getLong("store_id"),
@@ -89,7 +96,8 @@ public class PlatformAccessService {
                         resultSet.getString("schema_name"),
                         resultSet.getString("status"),
                         resultSet.getString("timezone"),
-                        resultSet.getString("currency")));
+                        resultSet.getString("currency"),
+                        resultSet.getString("provisioning_state")));
     }
 
     public MembershipRecord findActiveMembership(UUID userId, UUID tenantId) {
@@ -109,7 +117,7 @@ public class PlatformAccessService {
 
     public TenantRecord findTenantById(UUID tenantId) {
         List<TenantRecord> tenants = jdbcTemplate.query(
-                "SELECT id,store_id,store_name,schema_name,status,timezone,currency " +
+                "SELECT id,store_id,store_name,schema_name,status,timezone,currency,provisioning_state " +
                         "FROM platform.tenants WHERE id=?",
                 (resultSet, rowNum) -> tenantFrom(resultSet),
                 tenantId);
@@ -186,7 +194,8 @@ public class PlatformAccessService {
                 resultSet.getString("status"),
                 resultSet.getString("google_sub"),
                 resultSet.getInt("token_version"),
-                resultSet.getString("workspace_theme"), resultSet.getTimestamp("created_at").toLocalDateTime());
+                resultSet.getString("workspace_theme"), resultSet.getTimestamp("created_at").toLocalDateTime(),
+                resultSet.getBoolean("is_platform_admin"));
     }
 
     private TenantRecord tenantFrom(ResultSet resultSet) throws SQLException {
@@ -197,7 +206,8 @@ public class PlatformAccessService {
                 resultSet.getString("schema_name"),
                 resultSet.getString("status"),
                 resultSet.getString("timezone"),
-                resultSet.getString("currency"));
+                resultSet.getString("currency"),
+                resultSet.getString("provisioning_state"));
     }
 }
 

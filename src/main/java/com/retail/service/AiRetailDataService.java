@@ -61,7 +61,7 @@ public class AiRetailDataService {
             var membership = platformAccess.findActiveMembership(actor.userId(), actor.tenantId());
             if (masterUser == null || !"ACTIVE".equals(masterUser.status()) || masterUser.tokenVersion() != actor.tokenVersion()
                     || (previousContext != null && !previousContext.tenantId().equals(actor.tenantId()))
-                    || tenant == null || !"ACTIVE".equals(tenant.status())
+                    || tenant == null || !"ACTIVE".equals(tenant.status()) || !"READY".equals(tenant.provisioningState())
                     || actor.storeId() == null || actor.storeId() != tenant.storeId()
                     || membership == null || !"ACTIVE".equals(membership.status())
                     || membership.membershipVersion() != actor.membershipVersion()

@@ -122,7 +122,7 @@ public class AuthService {
                 platformAccessService.findTenantById(request.tenantId());
         PlatformAccessService.MembershipRecord membership =
                 platformAccessService.findActiveMembership(user.id(), request.tenantId());
-        if (tenant == null || !"ACTIVE".equals(tenant.status())
+        if (tenant == null || !"ACTIVE".equals(tenant.status()) || !"READY".equals(tenant.provisioningState())
                 || membership == null || !"ACTIVE".equals(membership.status())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Store membership is inactive");
         }
@@ -132,7 +132,9 @@ public class AuthService {
     private AuthResponse tenantAuthResponse(PlatformAccessService.PlatformUser user,
                                             PlatformAccessService.TenantRecord tenant,
                                             PlatformAccessService.MembershipRecord membership) {
-        if (!"ACTIVE".equals(user.status()) || !"ACTIVE".equals(tenant.status()) || !"ACTIVE".equals(membership.status())) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Inactive membership");
+        if (!"ACTIVE".equals(user.status()) || !"ACTIVE".equals(tenant.status())
+                || !"READY".equals(tenant.provisioningState()) || !"ACTIVE".equals(membership.status()))
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Inactive membership");
         if (streams != null) streams.disconnectUser(user.id());
         TenantInfo tenantInfo = new TenantInfo(
                 tenant.id(), tenant.storeId(), tenant.schemaName(), user.id(),
@@ -188,7 +190,7 @@ public class AuthService {
                 platformAccessService.findTenantById(context.tenantId());
         PlatformAccessService.MembershipRecord membership =
                 platformAccessService.findActiveMembership(user.id(), context.tenantId());
-        if (tenant == null || !"ACTIVE".equals(tenant.status())
+        if (tenant == null || !"ACTIVE".equals(tenant.status()) || !"READY".equals(tenant.provisioningState())
                 || membership == null || !"ACTIVE".equals(membership.status())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Tenant authorization is inactive");
         }
@@ -214,7 +216,7 @@ public class AuthService {
                 platformAccessService.findTenantById(request.tenantId());
         PlatformAccessService.MembershipRecord membership =
                 platformAccessService.findActiveMembership(user.id(), request.tenantId());
-        if (tenant == null || !"ACTIVE".equals(tenant.status())
+        if (tenant == null || !"ACTIVE".equals(tenant.status()) || !"READY".equals(tenant.provisioningState())
                 || membership == null || !"ACTIVE".equals(membership.status())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Tenant authorization is inactive");
         }

@@ -43,6 +43,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/auth/select-store").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/auth/refresh").permitAll()
                         .requestMatchers(HttpMethod.POST, "/internal/v1/ai-data/query").permitAll()
+                        .requestMatchers("/api/platform/**").hasAuthority("PLATFORM_ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/chat").hasAnyRole("OWNER", "RECEPTIONIST")
                         .requestMatchers(HttpMethod.GET, "/api/chat/models").hasAnyRole("OWNER", "RECEPTIONIST")
                         .requestMatchers(HttpMethod.GET, "/api/chat/conversations", "/api/chat/conversations/*")
