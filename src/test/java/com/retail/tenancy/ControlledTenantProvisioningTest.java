@@ -155,14 +155,38 @@ class ControlledTenantProvisioningTest {
         var owner=onboarding.onboard(adminId,new OwnerOnboardingRequest(first.tenantId(),"Shared Owner","shared@test.com","original-password","google-original"));
         var second=provisioning.provision("Second identity store",9811,"UTC","USD",adminId);
         String hash=platform.queryForObject("SELECT password_hash FROM platform.users WHERE id=?",String.class,owner.userId());
+        var identityBefore=platform.queryForMap("SELECT * FROM platform.users WHERE id=?",owner.userId());
+        var membershipBefore=platform.queryForMap("SELECT * FROM platform.tenant_memberships WHERE tenant_id=? AND user_id=?",first.tenantId(),owner.userId());
         assertThrows(IllegalArgumentException.class,()->onboarding.onboard(adminId,new OwnerOnboardingRequest(second.tenantId(),"Shared Owner","shared@test.com","replacement-password","google-original")));
         assertThrows(IllegalArgumentException.class,()->onboarding.onboard(adminId,new OwnerOnboardingRequest(second.tenantId(),"Shared Owner","shared@test.com",null,"google-replacement")));
-        var reused=onboarding.onboard(adminId,new OwnerOnboardingRequest(second.tenantId(),"Shared Owner","shared@test.com",null,null));
+        for (String password:new String[]{null,"","   "}) {
+            assertThrows(IllegalArgumentException.class,()->onboarding.onboard(adminId,new OwnerOnboardingRequest(second.tenantId(),"Shared Owner","shared@test.com",password,null)));
+        }
+        assertThrows(IllegalArgumentException.class,()->onboarding.onboard(adminId,new OwnerOnboardingRequest(second.tenantId(),"Shared Owner","shared@test.com",null,"google-original")));
+        assertEquals(0,platform.queryForObject("SELECT count(*) FROM platform.tenant_memberships WHERE tenant_id=?",Integer.class,second.tenantId()));
+        assertEquals(0,platform.queryForObject("SELECT count(*) FROM s9811.app_users",Integer.class));
+        var reused=onboarding.onboard(adminId,new OwnerOnboardingRequest(second.tenantId(),"Shared Owner","shared@test.com","original-password",null));
         assertEquals(owner.userId(),reused.userId());
         assertEquals(hash,platform.queryForObject("SELECT password_hash FROM platform.users WHERE id=?",String.class,owner.userId()));
         assertEquals(0,platform.queryForObject("SELECT token_version FROM platform.users WHERE id=?",Integer.class,owner.userId()));
         assertEquals(0,platform.queryForObject("SELECT membership_version FROM platform.tenant_memberships WHERE tenant_id=? AND user_id=?",Integer.class,first.tenantId(),owner.userId()));
         assertEquals(hash,platform.queryForObject("SELECT password_hash FROM s9811.app_users WHERE id=?",String.class,owner.userId()));
+        assertEquals(identityBefore,platform.queryForMap("SELECT * FROM platform.users WHERE id=?",owner.userId()));
+        assertEquals(membershipBefore,platform.queryForMap("SELECT * FROM platform.tenant_memberships WHERE tenant_id=? AND user_id=?",first.tenantId(),owner.userId()));
+    }
+
+    @Test
+    void googleOnlyIdentityCannotBeAttachedUsingUnverifiedSubject() {
+        var tenant=provisioning.provision("Google identity store",9819,"UTC","USD",adminId);
+        UUID user=UUID.randomUUID();
+        platform.update("INSERT INTO platform.users(id,email,name,google_sub,status) VALUES (?,'google-only@test.com','Google Owner','known-subject','ACTIVE')",user);
+        var before=platform.queryForMap("SELECT * FROM platform.users WHERE id=?",user);
+        for (String password:new String[]{null,"invented-password"}) {
+            assertThrows(IllegalArgumentException.class,()->onboarding.onboard(adminId,new OwnerOnboardingRequest(tenant.tenantId(),"Google Owner","google-only@test.com",password,"known-subject")));
+        }
+        assertEquals(before,platform.queryForMap("SELECT * FROM platform.users WHERE id=?",user));
+        assertEquals(0,platform.queryForObject("SELECT count(*) FROM platform.tenant_memberships WHERE user_id=?",Integer.class,user));
+        assertEquals(0,platform.queryForObject("SELECT count(*) FROM s9819.app_users",Integer.class));
     }
 
     @Test
@@ -188,12 +212,53 @@ class ControlledTenantProvisioningTest {
         var tenant=provisioning.provision("Retry Store",9814,"UTC","USD",adminId);
         platform.execute("CREATE TABLE s9814.recovery_marker(value INTEGER)");
         platform.update("INSERT INTO s9814.recovery_marker VALUES (42)");
+        var historyBefore=platform.queryForList("SELECT * FROM s9814.flyway_tenant_history ORDER BY installed_rank");
         platform.update("UPDATE platform.tenants SET provisioning_state='FAILED' WHERE id=?",tenant.tenantId());
         var retry=provisioning.provision("Retry Store",9814,"UTC","USD",adminId);
         assertEquals(tenant.tenantId(),retry.tenantId());
         assertEquals("PENDING",retry.state());
         assertEquals(42,platform.queryForObject("SELECT value FROM s9814.recovery_marker",Integer.class));
         assertEquals(2,platform.queryForObject("SELECT count(*) FROM platform.provisioning_operations WHERE tenant_id=?",Integer.class,tenant.tenantId()));
+        assertEquals(historyBefore,platform.queryForList("SELECT * FROM s9814.flyway_tenant_history ORDER BY installed_rank"));
+    }
+
+    @Test
+    void failedTenantRetryCreatesMissingSchema() {
+        UUID tenant=failedTenant(9820);
+        assertNull(platform.queryForObject("SELECT to_regnamespace('s9820')",String.class));
+        var retry=provisioning.provision("Retry Store",9820,"UTC","USD",adminId);
+        assertEquals(tenant,retry.tenantId());
+        assertEquals("PENDING",retry.state());
+        assertNotNull(platform.queryForObject("SELECT to_regclass('s9820.app_users')",String.class));
+        assertEquals(1,platform.queryForObject("SELECT count(*) FROM platform.provisioning_operations WHERE tenant_id=? AND state='FAILED'",Integer.class,tenant));
+        assertEquals("READY",onboarding.onboard(adminId,new OwnerOnboardingRequest(tenant,"Recovered Owner","missing-schema@test.com","original-password",null)).state());
+    }
+
+    @Test
+    void failedTenantRetryResumesPendingMigrationsWithoutReplacingHistory() {
+        UUID tenant=failedTenant(9821);
+        TenantContext.set(new TenantInfo(tenant,9821,"s9821",adminId,"OWNER",0,0));
+        try {
+            org.flywaydb.core.Flyway.configure().dataSource(tenantSource).locations("classpath:db/tenant")
+                    .schemas("s9821").defaultSchema("s9821").table("flyway_tenant_history").target("9").load().migrate();
+        } finally { TenantContext.clear(); }
+        platform.execute("CREATE TABLE s9821.recovery_marker(value INTEGER)");
+        platform.update("INSERT INTO s9821.recovery_marker VALUES (42)");
+        var history=platform.queryForList("SELECT * FROM s9821.flyway_tenant_history ORDER BY installed_rank");
+        var retry=provisioning.provision("Retry Store",9821,"UTC","USD",adminId);
+        assertEquals(tenant,retry.tenantId());
+        assertEquals("PENDING",retry.state());
+        var resumed=platform.queryForList("SELECT * FROM s9821.flyway_tenant_history ORDER BY installed_rank");
+        assertTrue(resumed.size()>history.size());
+        assertEquals(history,resumed.subList(0,history.size()));
+        assertEquals(42,platform.queryForObject("SELECT value FROM s9821.recovery_marker",Integer.class));
+    }
+
+    private UUID failedTenant(long store) {
+        UUID tenant=UUID.randomUUID();
+        platform.update("INSERT INTO platform.tenants(id,store_id,store_name,schema_name,status,timezone,currency,provisioning_state) VALUES (?,?,'Retry Store',?,'ACTIVE','UTC','USD','FAILED')",tenant,store,"s"+store);
+        platform.update("INSERT INTO platform.provisioning_operations(id,tenant_id,operation,state,actor_user_id,completed_at) VALUES (gen_random_uuid(),?,'PROVISION','FAILED',?,CURRENT_TIMESTAMP)",tenant,adminId);
+        return tenant;
     }
 
     @Test

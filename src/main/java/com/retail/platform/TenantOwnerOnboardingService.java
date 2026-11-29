@@ -80,6 +80,9 @@ public class TenantOwnerOnboardingService {
             }
             var memberships=jdbc.query("SELECT role,status FROM platform.tenant_memberships WHERE user_id=? AND tenant_id=? FOR UPDATE",
                     (r,n)->new String[]{r.getString(1),r.getString(2)},user.id(),request.tenantId());
+            // The password was verified above. A caller-supplied Google subject is not proof of control.
+            if (!users.isEmpty() && memberships.isEmpty() && password==null)
+                throw new IllegalArgumentException("Existing account password verification is required for a new membership");
             if (!memberships.isEmpty() && !("OWNER".equals(memberships.getFirst()[0]) && "ACTIVE".equals(memberships.getFirst()[1])))
                 throw new IllegalArgumentException("Existing membership cannot be promoted or reactivated by onboarding");
             Integer otherOwners=jdbc.queryForObject("SELECT count(*) FROM platform.tenant_memberships WHERE tenant_id=? AND role='OWNER' AND user_id<>?",

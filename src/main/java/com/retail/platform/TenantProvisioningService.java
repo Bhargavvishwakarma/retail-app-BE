@@ -87,7 +87,8 @@ public class TenantProvisioningService {
                     operationId,tenantId,actorUserId);
         });
         try {
-            migrate(tenantId, !recovery);
+            // Flyway creates only missing schemas and resumes existing history without replacing data.
+            migrate(tenantId, true);
             platformTx.executeWithoutResult(status -> {
                 platformJdbc.update(
                         "UPDATE platform.tenants SET provisioning_state='PENDING',updated_at=CURRENT_TIMESTAMP WHERE id=?",
