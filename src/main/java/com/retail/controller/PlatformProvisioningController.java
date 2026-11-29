@@ -49,7 +49,9 @@ public class PlatformProvisioningController {
     }
 
     private UUID platformAdminId(Authentication authentication) {
-        if (authentication==null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Authentication is required");
+        if (authentication==null || !authentication.isAuthenticated()
+                || authentication instanceof org.springframework.security.authentication.AnonymousAuthenticationToken)
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Authentication is required");
         var user=platform.findUserByEmail(authentication.getName());
         if (user==null || !"ACTIVE".equals(user.status()) || !user.platformAdmin())
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Platform administration is required");

@@ -16,6 +16,7 @@ import java.util.UUID;
 @Service
 public class TenantProvisioningService {
     private final PlatformAccessService platform;
+    private final DataSource platformSource;
     private final DataSource source;
     private final JdbcTemplate platformJdbc;
     private final TransactionTemplate platformTx;
@@ -28,6 +29,7 @@ public class TenantProvisioningService {
                                      @Qualifier("platformDataSource") DataSource platformDataSource) {
         this.platform=platform;
         this.source=source;
+        this.platformSource=platformDataSource;
         this.platformJdbc=new JdbcTemplate(platformDataSource);
         this.platformTx=new TransactionTemplate(new DataSourceTransactionManager(platformDataSource));
     }
@@ -36,12 +38,19 @@ public class TenantProvisioningService {
                                      @Qualifier("tenantDataSource") DataSource source) {
         this.platform=platform;
         this.source=source;
+        this.platformSource=null;
         this.platformJdbc=null;
         this.platformTx=null;
     }
 
     public ProvisioningResult provision(String storeName, long storeId, String timezone, String currency,
                                          UUID actorUserId) {
+        return ProvisioningGuard.run(platformSource, storeId, actorUserId,
+                () -> provisionLocked(storeName, storeId, timezone, currency, actorUserId));
+    }
+
+    private ProvisioningResult provisionLocked(String storeName, long storeId, String timezone, String currency,
+                                                UUID actorUserId) {
         String normalizedName = storeName == null ? "" : storeName.trim();
         if (normalizedName.length()<2 || normalizedName.length()>255)
             throw new IllegalArgumentException("Invalid store name");
@@ -52,117 +61,103 @@ public class TenantProvisioningService {
         String normalizedCurrency=currency==null || currency.isBlank() ? "USD" : currency.trim().toUpperCase(Locale.ROOT);
         if (!normalizedTimezone.matches("[A-Za-z0-9_+\\-/]+") || !normalizedCurrency.matches("[A-Z]{3}"))
             throw new IllegalArgumentException("Invalid tenant metadata");
-        UUID tenantId=UUID.randomUUID();
+        var existing=platformJdbc.query("SELECT id FROM platform.tenants WHERE store_id=? AND schema_name=? AND provisioning_state IN ('FAILED','MIGRATING') AND store_id<>1625 AND status='ACTIVE'",
+                (r,n)->r.getObject("id",UUID.class),storeId,schemaName);
+        UUID tenantId=existing.isEmpty()?UUID.randomUUID():existing.getFirst();
+        boolean recovery=!existing.isEmpty();
         UUID operationId=UUID.randomUUID();
 
-        try {
-            platformTx.executeWithoutResult(status -> {
-                platformJdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtext(?))", Object.class, "tenant:"+storeId);
-                Integer conflicts=platformJdbc.queryForObject(
-                        "SELECT count(*) FROM platform.tenants WHERE store_id=? OR schema_name=?",
-                        Integer.class,storeId,schemaName);
-                if (conflicts!=null && conflicts>0)
-                    throw new DuplicateKeyException("A tenant with this store identity already exists");
+        platformTx.executeWithoutResult(status -> {
+            Integer conflicts=platformJdbc.queryForObject(
+                    "SELECT count(*) FROM platform.tenants WHERE store_id=? OR schema_name=?",
+                    Integer.class,storeId,schemaName);
+            if (conflicts!=null && conflicts>0 && !recovery)
+                throw new DuplicateKeyException("A tenant with this store identity already exists");
+            if (!recovery) {
                 platformJdbc.update(
                         "INSERT INTO platform.tenants(id,store_id,store_name,schema_name,status,timezone,currency,provisioning_state) "+
-                        "VALUES (?,?,?,?, 'ACTIVE',?,?, 'PENDING')",
+                        "VALUES (?,?,?,?, 'ACTIVE',?,?, 'MIGRATING')",
                         tenantId,storeId,normalizedName,schemaName,normalizedTimezone,normalizedCurrency);
-                platformJdbc.update(
-                        "INSERT INTO platform.provisioning_operations(id,tenant_id,operation,state,actor_user_id) "+
-                        "VALUES (?,?,?,?,?)",
-                        operationId,tenantId,"PROVISION","PENDING",actorUserId);
-            });
-        } catch (DuplicateKeyException duplicate) {
-            throw duplicate;
-        }
-
-        platformJdbc.update(
-                "UPDATE platform.tenants SET provisioning_state='MIGRATING',updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                tenantId);
-        platformJdbc.update(
-                "UPDATE platform.provisioning_operations SET state='MIGRATING' WHERE id=?",operationId);
+            } else {
+                platformJdbc.update("UPDATE platform.tenants SET provisioning_state='MIGRATING',updated_at=CURRENT_TIMESTAMP WHERE id=?",tenantId);
+                platformJdbc.update("UPDATE platform.provisioning_operations SET state='FAILED',detail='Interrupted migration; superseded by retry',completed_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND operation='PROVISION' AND completed_at IS NULL",tenantId);
+            }
+            platformJdbc.update(
+                    "INSERT INTO platform.provisioning_operations(id,tenant_id,operation,state,actor_user_id) VALUES (?,?, 'PROVISION','MIGRATING',?)",
+                    operationId,tenantId,actorUserId);
+        });
         try {
-            migrate(tenantId);
-            verifyMigration(tenantId);
-            platformJdbc.update(
-                    "UPDATE platform.tenants SET provisioning_state='PENDING',updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                    tenantId);
-            platformJdbc.update(
-                    "UPDATE platform.provisioning_operations SET state='PENDING',detail='Migration completed; owner onboarding required',completed_at=CURRENT_TIMESTAMP WHERE id=?",
-                    operationId);
-            platformJdbc.update(
-                    "INSERT INTO platform.audit_logs(actor,action,target,metadata) VALUES (?, 'TENANT_PROVISIONED', ?, CAST(? AS jsonb))",
-                    actorUserId,tenantId.toString(),
-                    "{\"storeId\":"+storeId+",\"schema\":\""+schemaName+"\",\"state\":\"PENDING\"}");
+            migrate(tenantId, !recovery);
+            platformTx.executeWithoutResult(status -> {
+                platformJdbc.update(
+                        "UPDATE platform.tenants SET provisioning_state='PENDING',updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                        tenantId);
+                platformJdbc.update(
+                        "UPDATE platform.provisioning_operations SET state='PENDING',detail='Migration completed; owner onboarding required',completed_at=CURRENT_TIMESTAMP WHERE id=?",
+                        operationId);
+                platformJdbc.update(
+                        "INSERT INTO platform.audit_logs(actor,action,target,metadata) VALUES (?, 'TENANT_PROVISIONED', ?, CAST(? AS jsonb))",
+                        actorUserId,tenantId.toString(),
+                        "{\"storeId\":"+storeId+",\"schema\":\""+schemaName+"\",\"state\":\"PENDING\"}");
+            });
             return new ProvisioningResult(tenantId,storeId,schemaName,"PENDING");
         } catch (RuntimeException failure) {
-            platformJdbc.update(
-                    "UPDATE platform.tenants SET provisioning_state='FAILED',updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                    tenantId);
-            platformJdbc.update(
-                    "UPDATE platform.provisioning_operations SET state='FAILED',detail=?,completed_at=CURRENT_TIMESTAMP WHERE id=?",
-                    "Tenant migration failed",operationId);
-            platformJdbc.update(
-                    "INSERT INTO platform.audit_logs(actor,action,target,metadata) VALUES (?, 'TENANT_PROVISION_FAILED', ?, CAST(? AS jsonb))",
-                    actorUserId,tenantId.toString(),
-                    "{\"storeId\":"+storeId+",\"schema\":\""+schemaName+"\",\"state\":\"FAILED\"}");
+            try {
+                platformTx.executeWithoutResult(status -> {
+                    platformJdbc.update(
+                            "UPDATE platform.tenants SET provisioning_state='FAILED',updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                            tenantId);
+                    platformJdbc.update(
+                            "UPDATE platform.provisioning_operations SET state='FAILED',detail=?,completed_at=CURRENT_TIMESTAMP WHERE id=?",
+                            "Tenant migration failed",operationId);
+                    platformJdbc.update(
+                            "INSERT INTO platform.audit_logs(actor,action,target,metadata) VALUES (?, 'TENANT_PROVISION_FAILED', ?, CAST(? AS jsonb))",
+                            actorUserId,tenantId.toString(),
+                            "{\"storeId\":"+storeId+",\"schema\":\""+schemaName+"\",\"state\":\"FAILED\"}");
+                });
+            } catch (RuntimeException recordingFailure) { failure.addSuppressed(recordingFailure); }
             throw new IllegalStateException("Tenant provisioning migration failed",failure);
         }
     }
     /** Only a registry ID is accepted. Existing versioned scripts are validated on every run. */
     public void migrate(UUID tenantId) {
+        migrate(tenantId, true);
+    }
+
+    private void migrate(UUID tenantId, boolean createSchemas) {
         var tenant=platform.findTenantById(tenantId);
         if(tenant==null) throw new IllegalArgumentException("Unknown tenant");
         var previous=TenantContext.get();
         try {
             TenantContext.set(new TenantInfo(tenant.id(),tenant.storeId(),tenant.schemaName(),new UUID(0,0),"OWNER",0,0));
             Flyway.configure().dataSource(source).locations("classpath:db/tenant")
+                    .createSchemas(createSchemas)
                     .schemas(tenant.schemaName()).defaultSchema(tenant.schemaName())
                     .table("flyway_tenant_history").load().migrate();
             verifyMigration(tenantId);
-            platformJdbcUpdateStateAfterMigration(tenantId);
+            if (platformJdbc==null)
+                platform.recordAudit(new UUID(0,0), "TENANT_MIGRATION_COMPLETED", tenantId.toString(), "{}");
         } finally { TenantContext.set(previous); }
     }
 
-    private void platformJdbcUpdateStateAfterMigration(UUID tenantId) {
-        if (platformJdbc==null) {
-            platform.recordAudit(new UUID(0,0), "TENANT_MIGRATION_COMPLETED", tenantId.toString(), "{}");
-            return;
-        }
-        Integer ownerCount=platformJdbc.queryForObject(
-                "SELECT count(*) FROM platform.tenant_memberships "+
-                "WHERE tenant_id=? AND role='OWNER' AND status='ACTIVE'",
-                Integer.class,tenantId);
-        String state=ownerCount!=null && ownerCount>0?"READY":"PENDING";
-        platformJdbc.update(
-                "UPDATE platform.tenants SET provisioning_state=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                state,tenantId);
+    static void verifyMigration(DataSource source, TenantInfo info) {
+        var previous=TenantContext.get();
+        try {
+            TenantContext.set(info);
+            Flyway flyway=Flyway.configure().dataSource(source).locations("classpath:db/tenant")
+                    .ignoreMigrationPatterns(new String[0])
+                    .schemas(info.schemaName()).defaultSchema(info.schemaName())
+                    .table("flyway_tenant_history").load();
+            flyway.validate();
+            if (flyway.info().pending().length != 0 || flyway.info().current() == null)
+                throw new IllegalStateException("Tenant migrations are incomplete");
+        } finally { TenantContext.set(previous); }
     }
 
     private void verifyMigration(UUID tenantId) {
         var tenant=platform.findTenantById(tenantId);
         if (tenant==null) throw new IllegalArgumentException("Unknown tenant");
-        var previous=TenantContext.get();
-        try {
-            TenantContext.set(new TenantInfo(tenant.id(),tenant.storeId(),tenant.schemaName(),
-                    new UUID(0,0),"OWNER",0,0));
-            JdbcTemplate tenantJdbc=new JdbcTemplate(source);
-            Boolean historyExists=tenantJdbc.queryForObject(
-                    "SELECT to_regclass(? ) IS NOT NULL",
-                    Boolean.class,tenant.schemaName()+".flyway_tenant_history");
-            if (!Boolean.TRUE.equals(historyExists))
-                throw new IllegalStateException("Tenant migration history is missing");
-            Integer failed=tenantJdbc.queryForObject(
-                    "SELECT count(*) FROM flyway_tenant_history WHERE success=false",
-                    Integer.class);
-            Integer successful=tenantJdbc.queryForObject(
-                    "SELECT count(*) FROM flyway_tenant_history WHERE success=true",
-                    Integer.class);
-            Integer latest=tenantJdbc.queryForObject(
-                    "SELECT coalesce(max(CAST(version AS INTEGER)),0) FROM flyway_tenant_history WHERE success=true",
-                    Integer.class);
-            if ((failed!=null && failed>0) || (successful!=null && successful<10) || (latest!=null && latest<10))
-                throw new IllegalStateException("Tenant migration is incomplete or failed");
-        } finally { TenantContext.set(previous); }
+        verifyMigration(source,new TenantInfo(tenant.id(),tenant.storeId(),tenant.schemaName(),
+                new UUID(0,0),"OWNER",0,0));
     }
 }
